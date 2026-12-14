@@ -6,7 +6,7 @@ const MAX_BODY = 1024 * 1024; // 1 MB
 
 // Agents allowed to tag themselves via ?source=. Anything else (including a
 // missing param, i.e. hooks from an older install) is treated as Claude.
-const KNOWN_SOURCES = new Set(['claude', 'codex', 'openclaw']);
+const KNOWN_SOURCES = new Set(['claude', 'codex', 'openclaw', 'cline']);
 
 // The names a loopback client can legitimately have dialled us by.
 const LOOPBACK_NAMES = new Set(['127.0.0.1', 'localhost', '::1', '[::1]']);

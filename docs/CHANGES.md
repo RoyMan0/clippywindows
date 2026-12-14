@@ -297,6 +297,40 @@ Electron app; **you** means confirmed by hand on a real Windows PC or Mac.
 
 ---
 
+## 7. Cline alerts
+
+### Cline tasks had no buddy
+- **Cause:** Clippy only spoke Claude Code's, Codex's and OpenClaw's hooks.
+  Cline 4.x has file hooks too, but they can't report "waiting for approval"
+  and its Notification hook isn't wired up.
+- **Fix:** a Cline plugin (`integrations/cline/clippy-alerts.js`; Cline loads
+  every `.js` in `~/.cline/plugins`). It posts to Clippy with `source=cline`:
+  the activity line (tool names mapped to Clippy's: `run_commands` → "Running:
+  …", `editor`/`apply_patch` → "Editing …"); **approval needed** when a tool's
+  `tool-started` event hasn't come 1.5 s after `beforeTool` (Cline runs plugin
+  hooks before asking, and starts a tool only once approved), cleared when it
+  starts or is turned down; **question** at once for `ask_question`, with its
+  options; **finished** on a completed run, with Cline's closing words. Every
+  hook returns immediately and every send is fire-and-forget, so Clippy being
+  closed never slows Cline. Clippy installs/updates the plugin on start when
+  `~/.cline` exists; `relay/install.sh` installs it on remote machines, where it
+  finds its VS Code window's bridge port the way `hook.sh` does (Cline runs
+  plugins in worker threads of the extension host, whose pid the bridge
+  registers) and sends with the relay key.
+- **Not possible:** approve/deny buttons. Cline 4.1.28 answers approvals only
+  from its webview, and plugin hooks time out after 3 s (fixed, not
+  configurable), so nothing outside Cline can hold an approval open.
+- **Files:** `integrations/cline/clippy-alerts.js`, `bin/clippy-hooks.js`
+  (`syncClinePlugin`), `src/main.js`, `src/sessions.js`, `src/server.js`,
+  `relay/install.sh`
+- **Checked:** tests (`test/cline-plugin.test.js`: the plugin's hooks driven as
+  Cline's runtime calls them, against a stand-in Clippy, locally and through
+  the relay key/port); app (plugin auto-installed, then driven against the real
+  Clippy: approval bubble, clear on approve, question, finished). Not yet run
+  inside Cline itself.
+
+---
+
 ## Known limits
 
 - Builds are unsigned: SmartScreen warns on Windows; on the Mac each new build
@@ -306,3 +340,4 @@ Electron app; **you** means confirmed by hand on a real Windows PC or Mac.
   fork is lost until the hooks are updated from the tray.
 - Codex on Windows and starting agents from Clippy on Windows (tmux) are not
   supported.
+- Cline: alerts only, no approve/deny buttons (see section 7).

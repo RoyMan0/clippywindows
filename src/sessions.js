@@ -6,7 +6,7 @@ const { isTranscriptPath } = require('./transcript');
 
 // Agents that can report in, and how their buddies are labeled. Unknown ids
 // fall back to Claude, matching the hook server's ?source= whitelist.
-const AGENTS = { claude: 'Claude', codex: 'Codex', openclaw: 'OpenClaw' };
+const AGENTS = { claude: 'Claude', codex: 'Codex', openclaw: 'OpenClaw', cline: 'Cline' };
 // `agent` comes out of a hook payload, so it can be any string at all —
 // including 'constructor' or 'toString', which a plain lookup answers with
 // something inherited from Object.prototype rather than with "not an agent".
@@ -282,7 +282,22 @@ class SessionTracker {
           `${agentDisplayName(s.agent)} finished in “${s.name}” — it's your turn!`
         );
 
-      case 'Notification':
+      case 'Notification': {
+        // Agents other than Claude Code (Cline's plugin) say what they want in
+        // the payload; Claude's own wording stays as it always was.
+        const said =
+          s.agent && s.agent !== 'claude' && typeof payload?.message === 'string'
+            ? payload.message.replace(/\s+/g, ' ').trim().slice(0, 300)
+            : '';
+        if (said) {
+          s.status = kind === 'permission_prompt' ? NEEDS_PERMISSION : WAITING;
+          return this._reaction(
+            'attention',
+            kind === 'permission_prompt' || kind === 'question' ? 'urgent' : 'normal',
+            s,
+            `${said} (“${s.name}”)`
+          );
+        }
         if (kind === 'permission_prompt') {
           s.status = NEEDS_PERMISSION;
           return this._reaction(
@@ -307,6 +322,7 @@ class SessionTracker {
           s,
           `Claude needs your attention in “${s.name}”.`
         );
+      }
 
       default:
         return null;

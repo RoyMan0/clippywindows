@@ -28,7 +28,7 @@ const {
 } = require('./decisions');
 const { DriveSession } = require('./sdk-session');
 const { PetChat } = require('./pet-chat');
-const { checkDrift, checkCodexDrift, checkOpenclawDrift, installToFiles } = require('../bin/clippy-hooks');
+const { checkDrift, checkCodexDrift, checkOpenclawDrift, installToFiles, syncClinePlugin } = require('../bin/clippy-hooks');
 const { identityFor, petNameFor } = require('./identity');
 const { SIZES, sizeList, allCharacters, characterFor, sizeFor } = require('./characters');
 const { AthenaPets, athenaConfig } = require('./athena');
@@ -3882,8 +3882,15 @@ async function handleStop(payload) {
   }
 
   // Review feedback is typed into the session's terminal, and an OpenClaw
-  // session has no terminal window to type into. Plain nudge instead.
-  if (!settings.reviewOnStop || payload.agent === 'openclaw') {
+  // session has no terminal window to type into; Cline takes replies only in
+  // its own panel. Plain nudge instead.
+  if (!settings.reviewOnStop || payload.agent === 'openclaw' || payload.agent === 'cline') {
+    // Cline's plugin sends its closing words along: lead with those.
+    const said = String(payload?.last_assistant_message || '').split('\n').find((l) => l.trim()) || '';
+    if (payload.agent === 'cline' && said.trim()) {
+      const short = said.trim().length > 140 ? `${said.trim().slice(0, 140).trim()}…` : said.trim();
+      reaction.message = `${agentName} finished in “${reaction.name}”: “${short}”`;
+    }
     emitPassive(reaction);
     return {};
   }
@@ -4910,6 +4917,14 @@ app.whenReady().then(async () => {
   loadSettings();
   spawned.load(settings.spawnedSessions);
   warnOnHookDrift();
+  // Cline alerts: a plugin file in ~/.cline/plugins, kept in step with this
+  // Clippy. Cline picks it up in the next task it starts.
+  try {
+    const cline = syncClinePlugin();
+    if (cline === 'installed' || cline === 'updated') console.log(`clippy: Cline plugin ${cline}`);
+  } catch (err) {
+    console.warn('clippy: could not install the Cline plugin:', err.message);
+  }
   createTray();
   // Never delay launch on the network. The first check is late enough that a
   // first-run install can settle, and the interval keeps long-running Clippy

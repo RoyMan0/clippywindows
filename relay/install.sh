@@ -5,7 +5,8 @@
 #   curl -fsSL <repo>/relay/install.sh | sh
 #
 # It puts two small files in ~/.clippy-relay, creates a private key there
-# (readable by you only), and adds Clippy's hooks to ~/.claude/settings.json.
+# (readable by you only), adds Clippy's hooks to ~/.claude/settings.json and
+# puts Clippy's Cline plugin in ~/.cline/plugins.
 # The hooks talk to the Clippy Bridge VS Code extension, which only runs while
 # a VS Code window is connected — nothing else runs on this machine.
 #
@@ -30,6 +31,7 @@ fi
 
 if [ "${1:-}" = --uninstall ]; then
   "$NODE" "$DIR/clippy-hooks.js" uninstall --agent claude || true
+  rm -f "${CLINE_DIR:-$HOME/.cline}/plugins/clippy-alerts.js"
   rm -rf "$DIR"
   echo "Clippy hooks removed from this machine."
   exit 0
@@ -60,6 +62,13 @@ fi
 chmod 600 "$DIR/key"
 
 "$NODE" "$DIR/clippy-hooks.js" install --agent claude --style relay
+
+# Cline (4.x) alerts: a plugin Cline loads from ~/.cline/plugins. It sends to
+# the same bridge with the same key.
+CLINE_PLUGINS="${CLINE_DIR:-$HOME/.cline}/plugins"
+mkdir -p "$CLINE_PLUGINS"
+fetch integrations/cline/clippy-alerts.js "$CLINE_PLUGINS/clippy-alerts.js"
+echo "Installed Clippy's Cline plugin into $CLINE_PLUGINS"
 
 echo
 echo "Clippy hooks are set up on $(hostname)."

@@ -65,7 +65,9 @@ Clippy (your computer) ◀── 127.0.0.1:43117 ◀── Clippy Bridge (local)
 
    It downloads `hook.sh`, `install.sh` and `clippy-hooks.js` from this repo
    into `~/.clippy-relay` (read them first if you like), creates the key, and
-   adds Clippy's hooks to that machine's `~/.claude/settings.json`.
+   adds Clippy's hooks to that machine's `~/.claude/settings.json`. It also
+   puts Clippy's Cline plugin in `~/.cline/plugins/`, so Cline tasks running
+   there alert too (see the README's "Cline support").
 3. **Reload the VS Code window.**
 
 The local extension also tells Clippy which VS Code window has focus and

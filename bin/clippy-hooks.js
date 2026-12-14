@@ -779,9 +779,32 @@ function main() {
   }
 }
 
+/**
+ * Cline (4.x) has no hook config to edit: it loads every plugin module in
+ * ~/.cline/plugins (or $CLINE_DIR/plugins). Clippy's is a single file, copied
+ * there — and kept current — only when Cline's folder already exists, so
+ * nothing is created for people who don't use Cline.
+ * @returns {'installed'|'updated'|'current'|'absent'}
+ */
+function syncClinePlugin({ clineDir = process.env.CLINE_DIR || path.join(os.homedir(), '.cline') } = {}) {
+  if (!fs.existsSync(clineDir)) return 'absent';
+  const source = path.join(__dirname, '..', 'integrations', 'cline', 'clippy-alerts.js');
+  const target = path.join(clineDir, 'plugins', 'clippy-alerts.js');
+  const want = fs.readFileSync(source);
+  let have = null;
+  try {
+    have = fs.readFileSync(target);
+  } catch {}
+  if (have && have.equals(want)) return 'current';
+  fs.mkdirSync(path.dirname(target), { recursive: true });
+  fs.writeFileSync(target, want);
+  return have ? 'updated' : 'installed';
+}
+
 if (require.main === module) main();
 
 module.exports = {
+  syncClinePlugin,
   installHooks,
   installCodexHooks,
   installOpenclawHooks,

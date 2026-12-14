@@ -51,6 +51,12 @@ the line is the original README; the original app and its signed DMG are at
   window has focus, no macOS permission needed. `http://127.0.0.1:43117/status`
   shows each decision and why.
 
+**Cline alerts** (Windows, Mac and remote machines)
+- [Cline](https://cline.bot) 4.x tasks get a buddy too: it pops up when Cline
+  is waiting for you to approve a command or edit, asks a question, or
+  finishes, and shows what it's doing in between. Alerts only — Cline takes
+  approvals in its own panel, so the card says where to go.
+
 **Fixes that apply to the original too**
 - The buddy couldn't be dragged to a second monitor, and a hand-placed buddy
   was re-laid out against the primary display.
@@ -255,6 +261,26 @@ This copies a dependency-free handler to `~/.openclaw/hooks/clippy-hook.mjs` and
 families). Restart the OpenClaw gateway to load it. The plain `npm run hooks:install` also picks
 OpenClaw up automatically when `~/.openclaw` exists. The handler fires and forgets with a 1s
 timeout, so a stopped Clippy never slows the gateway down.
+
+### Cline support
+
+[Cline](https://cline.bot) 4.x (the VS Code extension) gets a buddy in **alerts mode**: Clippy
+pops up when Cline is waiting for you to approve a tool (a command, an edit, a fetch), when it
+asks you a question, and when a task finishes, and keeps an activity line ("Running: npm test",
+"Editing app.js") while it works.
+
+It works through a Cline plugin, `integrations/cline/clippy-alerts.js`. Clippy copies it into
+`~/.cline/plugins/` on start whenever `~/.cline` exists (and keeps it up to date); Cline loads it
+for the next task. On a remote machine set up with `relay/install.sh`, the installer puts it there
+too and it reaches Clippy through the same Clippy Bridge as Claude Code's hooks.
+
+How "waiting for approval" is noticed: Cline runs plugin hooks before asking for approval and
+reports a tool as started only after you approve it, so a tool that hasn't started 1.5 seconds
+after Cline decided to run it is one Cline is asking you about. Auto-approved tools start at once
+and never alert.
+
+No approve/deny buttons: Cline 4.1 answers approvals only from its own panel and gives a plugin
+hook at most 3 seconds, so a plugin can't hold an approval open for Clippy to answer.
 
 ## Quick start
 
