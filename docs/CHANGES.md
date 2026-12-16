@@ -317,6 +317,19 @@ Electron app; **you** means confirmed by hand on a real Windows PC or Mac.
   finds its VS Code window's bridge port the way `hook.sh` does (Cline runs
   plugins in worker threads of the extension host, whose pid the bridge
   registers) and sends with the relay key.
+- **Follow-up fix — bubbles vanished after a second:** (1) in auto-approve
+  mode, Cline prepares every tool of a turn before running the first, then
+  runs them one at a time, so a tool queued behind a long one hadn't
+  "started" after 1.5 s and was taken for an approval wait (alert, then gone
+  when it ran). Approval is now judged per turn: once a tool is prepared, the
+  next `beforeTool` or any tool starting means Cline has its answer. (2) The
+  plugin's messages went out side by side, and the bridge delivers side by
+  side too, so a late "tool finished" could land after "Cline finished" and
+  put the buddy away. Messages now go one at a time, and through the bridge
+  each is held until Clippy has it (`hold=1`), so they arrive in order.
+  Checked with tests that fail on the old plugin, and through the real bridge
+  with a deliberately uneven VS Code hop (old plugin: "finished" followed by
+  older activity; new: in order, "finished" last).
 - **Not possible:** approve/deny buttons. Cline 4.1.28 answers approvals only
   from its webview, and plugin hooks time out after 3 s (fixed, not
   configurable), so nothing outside Cline can hold an approval open.

@@ -16,6 +16,7 @@ const { SessionTracker } = require('../src/sessions');
 const PLUGIN = path.join(__dirname, '..', 'integrations', 'cline', 'clippy-alerts.js');
 const relayDir = fs.mkdtempSync(path.join(os.tmpdir(), 'clippy-cline-'));
 const received = [];
+let slowNext = 0; // ms to sit on the next request before answering
 let server;
 let port;
 let plugin;
@@ -39,13 +40,18 @@ before(async () => {
     req.on('data', (c) => (body += c));
     req.on('end', () => {
       const url = new URL(req.url, 'http://x');
-      received.push({
+      const delay = slowNext;
+      slowNext = 0;
+      const entry = {
         event: url.pathname.replace('/hook/', ''),
         query: Object.fromEntries(url.searchParams),
         headers: req.headers,
         body: JSON.parse(body || '{}'),
-      });
-      res.writeHead(204).end();
+      };
+      setTimeout(() => {
+        received.push(entry);
+        res.writeHead(204).end();
+      }, delay);
     });
   });
   port = await new Promise((r) => server.listen(0, '127.0.0.1', () => r(server.address().port)));
@@ -123,6 +129,43 @@ test('a run that ends while a tool waits (rejected, cancelled) drops the alert',
   assert.ok(!received.some((r) => r.event === 'Stop'), 'only a completed run says finished');
 });
 
+test('in auto mode a long first tool never makes the next one look like it needs approval', async () => {
+  received.length = 0;
+  // Cline prepares both tools of the turn, then runs them one after another.
+  const a = call('ta', 'run_commands', { commands: ['npm test'] });
+  const b = call('tb', 'editor', { path: '/w/app.js' });
+  plugin.hooks.beforeTool({ snapshot: snapshot('auto'), toolCall: a, input: a.input });
+  plugin.hooks.beforeTool({ snapshot: snapshot('auto'), toolCall: b, input: b.input });
+  plugin.hooks.onEvent({ type: 'tool-started', snapshot: snapshot('auto'), toolCall: a });
+  await sleep(1800); // npm test still running; b hasn't started
+  plugin.hooks.onEvent({ type: 'tool-finished', snapshot: snapshot('auto'), toolCall: a });
+  plugin.hooks.onEvent({ type: 'tool-started', snapshot: snapshot('auto'), toolCall: b });
+  await sleep(100);
+  assert.ok(!received.some((r) => r.event === 'Notification'), 'no approval alert');
+});
+
+test('the approval alert goes away when Cline moves on to the next tool', async () => {
+  received.length = 0;
+  const a = call('ma', 'run_commands', { commands: ['git push'] });
+  const b = call('mb', 'run_commands', { commands: ['ls'] });
+  plugin.hooks.beforeTool({ snapshot: snapshot('mv'), toolCall: a, input: a.input });
+  assert.ok(await waitFor((r) => r.event === 'Notification' && /git push/.test(r.body.message)));
+  plugin.hooks.beforeTool({ snapshot: snapshot('mv'), toolCall: b, input: b.input }); // you clicked Approve
+  assert.ok(await waitFor((r) => r.event === 'UserPromptSubmit' && r.body.session_id === 'mv'));
+  plugin.hooks.onEvent({ type: 'tool-started', snapshot: snapshot('mv'), toolCall: a });
+});
+
+test('messages reach Clippy in the order Cline sent them, even when one is slow', async () => {
+  received.length = 0;
+  const t = call('o1', 'run_commands', { commands: ['make'] });
+  slowNext = 300; // the tool's finish is held up on the way
+  plugin.hooks.onEvent({ type: 'tool-finished', snapshot: snapshot('ord'), toolCall: t });
+  plugin.hooks.afterRun({ snapshot: snapshot('ord'), result: { status: 'completed', outputText: 'Built.' } });
+  await waitFor((r) => r.event === 'Stop' && r.body.session_id === 'ord');
+  const order = received.filter((r) => r.body.session_id === 'ord').map((r) => r.event);
+  assert.deepStrictEqual(order, ['PostToolUse', 'Stop'], '"finished" is never followed by older activity');
+});
+
 test('ask_question alerts at once with the question and its options', async () => {
   received.length = 0;
   plugin.hooks.beforeTool({
@@ -157,6 +200,8 @@ test('on a remote machine it goes to its own VS Code window\'s bridge, with the 
     const stop = await waitFor((r) => r.event === 'Stop' && r.body.session_id === 'c6');
     assert.ok(stop);
     assert.strictEqual(stop.headers['x-clippy-relay-key'], 'relay-key-123');
+    // Held until Clippy has it, so the bridge keeps messages in order too.
+    assert.strictEqual(stop.query.hold, '1');
   } finally {
     fs.rmSync(path.join(relayDir, 'key'));
     fs.rmSync(path.join(relayDir, 'hosts'), { recursive: true });

@@ -1,5 +1,5 @@
 /**
- * Clippy alerts for Cline (clippy-cline v1)
+ * Clippy alerts for Cline (clippy-cline v2)
  *
  * A Cline plugin (Cline 4.x loads every .js in ~/.cline/plugins) that tells
  * Clippy when a Cline task needs you, so Clippy pops up the way it does for
@@ -10,11 +10,13 @@
  * a plugin hook take at most 3 seconds, so Clippy can't hold an approval open
  * the way it does for Claude — its cards say "go to VS Code" instead.
  *
- * How "waiting for approval" is seen: Cline runs plugins' beforeTool hooks,
- * then — only if the tool needs approval — waits for your click, then reports
- * `tool-started`. So a tool whose `tool-started` hasn't come APPROVAL_WAIT_MS
- * after beforeTool is one Cline is asking you about. Auto-approved tools start
- * in milliseconds and never alert.
+ * How "waiting for approval" is seen: for each turn Cline first prepares every
+ * tool call — runs plugins' beforeTool hooks, then, only if the tool needs
+ * approval, waits for your click — and only then runs them, one after
+ * another. So once a tool has been prepared, the next beforeTool or any
+ * tool starting means Cline got its answer; nothing for APPROVAL_WAIT_MS
+ * means it is asking you. Auto-approved tools never alert, even when the one
+ * ahead of them runs for minutes.
  *
  * Where it sends: to Clippy on this computer (127.0.0.1:43117), or — on a
  * remote machine set up with Clippy's bridge (~/.clippy-relay/key exists) —
@@ -29,12 +31,15 @@ import os from "node:os";
 import path from "node:path";
 
 const APPROVAL_WAIT_MS = 1500;
+const SEND_TIMEOUT_MS = 5000;
+const MAX_QUEUED = 50;
 const CLIPPY_PORT = Number(process.env.CLIPPY_PORT) || 43117;
 const RELAY_PORT = 43118;
 const RELAY_DIR = process.env.CLIPPY_RELAY_DIR || path.join(os.homedir(), ".clippy-relay");
 
 let workspaceRoot = "";
-const pending = new Map(); // toolCallId -> { timer, alerted, sessionId, toolName, input }
+// sessionId -> the tool Cline is preparing: { timer, alerted }
+const preparing = new Map();
 
 /* ---------------- where to send ---------------- */
 
@@ -74,36 +79,67 @@ function target() {
 	return { port: CLIPPY_PORT, headers: {} };
 }
 
-/** Fire and forget: never waits on Clippy, never throws into Cline. */
-function send(event, payload, query = "") {
-	try {
-		const { port, headers } = target();
-		const body = JSON.stringify({ cwd: workspaceRoot || process.cwd(), ...payload });
-		const req = http.request(
-			{
-				host: "127.0.0.1",
-				port,
-				method: "POST",
-				path: `/hook/${event}?${query ? `${query}&` : ""}source=cline`,
-				headers: {
-					...headers,
-					"Content-Type": "application/json",
-					"X-Clippy-Hook": "#clippy",
-					// Cline lives in VS Code's panel: Clippy then finds the window by
-					// its folder and never types into it.
-					"X-Clippy-Term": "vscode",
-					"X-Clippy-Entrypoint": "cline-vscode",
+/**
+ * One message to Clippy. Resolves when Clippy has taken it (or it couldn't
+ * be reached); never rejects. Through the bridge it asks to be held until
+ * Clippy itself has answered, so "delivered" means delivered, not queued.
+ */
+function post(event, payload, query) {
+	return new Promise((resolve) => {
+		try {
+			const { port, headers } = target();
+			const relayed = Boolean(headers["X-Clippy-Relay-Key"]);
+			const body = JSON.stringify({ cwd: workspaceRoot || process.cwd(), ...payload });
+			const q = [query, "source=cline", relayed ? "hold=1" : ""].filter(Boolean).join("&");
+			const req = http.request(
+				{
+					host: "127.0.0.1",
+					port,
+					method: "POST",
+					path: `/hook/${event}?${q}`,
+					headers: {
+						...headers,
+						"Content-Type": "application/json",
+						"X-Clippy-Hook": "#clippy",
+						// Cline lives in VS Code's panel: Clippy then finds the window by
+						// its folder and never types into it.
+						"X-Clippy-Term": "vscode",
+						"X-Clippy-Entrypoint": "cline-vscode",
+					},
+					timeout: SEND_TIMEOUT_MS,
 				},
-				timeout: 2000,
-			},
-			(res) => res.resume(),
-		);
-		req.on("timeout", () => req.destroy());
-		req.on("error", () => {});
-		req.end(body);
-	} catch {
-		// Clippy isn't there: nothing to do.
-	}
+				(res) => {
+					res.resume();
+					res.on("end", resolve);
+					res.on("error", resolve);
+				},
+			);
+			req.on("timeout", () => req.destroy());
+			req.on("error", resolve);
+			req.on("close", resolve);
+			req.end(body);
+		} catch {
+			resolve();
+		}
+	});
+}
+
+/**
+ * Messages go one at a time, in order. Sent side by side they could overtake
+ * each other — through the bridge especially — and a late "tool finished"
+ * landing after "Cline finished" put the buddy away a second after it
+ * popped up. Hooks still return at once: only this queue waits.
+ */
+let queue = Promise.resolve();
+let queued = 0;
+function send(event, payload, query = "") {
+	if (queued >= MAX_QUEUED) return; // Clippy (or the bridge) isn't answering: drop, don't pile up
+	queued++;
+	queue = queue
+		.then(() => post(event, payload, query))
+		.finally(() => {
+			queued--;
+		});
 }
 
 /* ---------------- describing what Cline wants ---------------- */
@@ -198,14 +234,17 @@ const plugin = {
 
 	hooks: {
 		beforeRun(ctx) {
+			const sessionId = sessionOf(ctx?.snapshot);
+			donePreparing(sessionId);
 			// A new prompt (or a resumed task): whatever was waiting is moot.
-			send("UserPromptSubmit", { session_id: sessionOf(ctx?.snapshot), hook_event_name: "UserPromptSubmit" });
+			send("UserPromptSubmit", { session_id: sessionId, hook_event_name: "UserPromptSubmit" });
 		},
 
 		beforeTool({ snapshot, toolCall, input }) {
 			const sessionId = sessionOf(snapshot);
 			const toolName = String(toolCall?.toolName || "tool");
-			const id = String(toolCall?.toolCallId || `${toolName}-${Date.now()}`);
+			// The tool prepared before this one has had its answer.
+			donePreparing(sessionId);
 
 			if (toolName === "ask_question") {
 				const options = Array.isArray(input?.options) ? ` (${input.options.map((o) => clip(o, 40)).join(" / ")})` : "";
@@ -223,9 +262,9 @@ const plugin = {
 
 			send("PreToolUse", { session_id: sessionId, hook_event_name: "PreToolUse", cline_tool: toolName, ...asClippyTool(toolName, input) });
 
-			const entry = { alerted: false, sessionId, toolName, input, timer: null };
+			const entry = { alerted: false, timer: null };
 			entry.timer = setTimeout(() => {
-				if (pending.get(id) !== entry) return;
+				if (preparing.get(sessionId) !== entry) return;
 				entry.alerted = true;
 				send(
 					"Notification",
@@ -238,50 +277,32 @@ const plugin = {
 				);
 			}, APPROVAL_WAIT_MS);
 			entry.timer.unref?.();
-			pending.set(id, entry);
+			preparing.set(sessionId, entry);
 			return undefined;
 		},
 
 		onEvent(event) {
-			const id = event?.toolCall?.toolCallId;
-			// Started (approved or auto-approved) or finished without starting
-			// (you said no): either way Cline isn't waiting on you any more.
-			if ((event?.type === "tool-started" || event?.type === "tool-finished") && id && pending.has(id)) {
-				const entry = pending.get(id);
-				clearTimeout(entry.timer);
-				pending.delete(id);
-				if (entry.alerted) send("UserPromptSubmit", { session_id: entry.sessionId, hook_event_name: "UserPromptSubmit" });
-				if (event.type === "tool-started") return;
-			}
-			if (event?.type === "tool-finished" && event?.toolCall?.toolName && event.toolCall.toolName !== "ask_question") {
+			const type = event?.type;
+			if (type !== "tool-started" && type !== "tool-finished") return;
+			const sessionId = sessionOf(event.snapshot);
+			// Cline prepares (and asks about) every tool of a turn before it
+			// runs the first, so any tool starting means no question is open.
+			donePreparing(sessionId);
+			const name = event?.toolCall?.toolName;
+			if (type === "tool-finished" && name && name !== "ask_question") {
 				send("PostToolUse", {
-					session_id: sessionOf(event.snapshot),
+					session_id: sessionId,
 					hook_event_name: "PostToolUse",
-					cline_tool: event.toolCall.toolName,
-					...asClippyTool(event.toolCall.toolName, event.toolCall.input),
+					cline_tool: name,
+					...asClippyTool(name, event.toolCall.input),
 					tool_response: {},
 				});
 			}
 		},
 
-		afterTool({ snapshot, toolCall }) {
-			// Rejected tools never start; tidy their timers when Cline moves on.
-			const id = toolCall?.toolCallId;
-			if (id && pending.has(id)) {
-				clearTimeout(pending.get(id).timer);
-				pending.delete(id);
-			}
-			void snapshot;
-		},
-
 		afterRun({ result, snapshot }) {
 			const sessionId = sessionOf(snapshot);
-			for (const [id, entry] of pending) {
-				if (entry.sessionId === sessionId) {
-					clearTimeout(entry.timer);
-					pending.delete(id);
-				}
-			}
+			donePreparing(sessionId, { quiet: true });
 			if (result?.status !== "completed") return;
 			send("Stop", {
 				session_id: sessionId,
@@ -291,6 +312,18 @@ const plugin = {
 		},
 	},
 };
+
+/**
+ * Cline is past the tool it was preparing: answered, auto-approved, or the
+ * run moved on. An approval alert already showing goes away.
+ */
+function donePreparing(sessionId, { quiet = false } = {}) {
+	const entry = preparing.get(sessionId);
+	if (!entry) return;
+	clearTimeout(entry.timer);
+	preparing.delete(sessionId);
+	if (entry.alerted && !quiet) send("UserPromptSubmit", { session_id: sessionId, hook_event_name: "UserPromptSubmit" });
+}
 
 export { plugin };
 export default plugin;
